@@ -12,24 +12,47 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use assert_matches::assert_matches;
 use assert_matches2::assert_let;
 use eyeball_im::VectorDiff;
-use matrix_sdk::deserialized_responses::TimelineEvent;
+use matrix_sdk::deserialized_responses::{
+    AlgorithmInfo, DecryptedRoomEvent, EncryptionInfo, TimelineEvent, VerificationState,
+};
 use matrix_sdk_test::{ALICE, BOB, async_test, sync_timeline_event};
 use ruma::{
     events::{
-        AnySyncTimelineEvent, TimelineEventType,
+        AnySyncTimelineEvent, TimelineEventType, macros::EventContent,
         room::{
             member::MembershipState,
             message::{MessageType, RedactedRoomMessageEventContent},
         },
     },
-    mxc_uri,
+    mxc_uri, room_id,
 };
+use serde::Serialize;
+use serde_json::{Value, json};
 use stream_assert::assert_next_matches;
+
+#[derive(Clone, Debug, Serialize, EventContent)]
+#[ruma_event(type = "kz.salemx.direct_call.signal", kind = MessageLike)]
+struct DirectCallSignalEventContent {
+    version: u8,
+    call_id: String,
+    #[serde(rename = "type")]
+    signal_type: String,
+    key_exchange: DirectCallSignalKeyExchangeContent,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DirectCallSignalKeyExchangeContent {
+    call_id: String,
+    room_id: String,
+    sender_user_id: String,
+    algorithm: String,
+    encrypted_payload: String,
+}
 
 use super::TestTimeline;
 use crate::timeline::{
@@ -164,6 +187,89 @@ async fn test_custom_filter_for_custom_msglike_event() {
     assert!(date_divider.is_date_divider());
 
     assert_eq!(timeline.controller.items().await.len(), 2);
+}
+
+#[async_test]
+async fn test_custom_message_like_content_returns_content_for_decrypted_encrypted_custom_event() {
+    let timeline = TestTimelineBuilder::new()
+        .room_encrypted(true)
+        .settings(TimelineSettings {
+            event_filter: Arc::new(|ev, _| matches!(ev, AnySyncTimelineEvent::MessageLike(_))),
+            ..Default::default()
+        })
+        .build();
+
+    let room_id = room_id!("!room:id");
+    let raw_event = timeline
+        .factory
+        .event(DirectCallSignalEventContent {
+            version: 1,
+            call_id: "call-a".to_owned(),
+            signal_type: "invite".to_owned(),
+            key_exchange: DirectCallSignalKeyExchangeContent {
+                call_id: "call-a".to_owned(),
+                room_id: room_id.to_string(),
+                sender_user_id: "@alice:example.org".to_owned(),
+                algorithm: "m.megolm.v1.aes-sha2".to_owned(),
+                encrypted_payload: "ciphertext".to_owned(),
+            },
+        })
+        .event_id(ruma::event_id!("$custom-event:example.org"))
+        .sender(&ALICE)
+        .room(room_id)
+        .into_raw_timeline();
+    let encryption_info = Arc::new(EncryptionInfo {
+        sender: (*ALICE).into(),
+        sender_device: None,
+        forwarder: None,
+        algorithm_info: AlgorithmInfo::MegolmV1AesSha2 {
+            curve25519_key: "curve25519-key".to_owned(),
+            sender_claimed_keys: BTreeMap::new(),
+            session_id: Some("session-id".to_owned()),
+        },
+        verification_state: VerificationState::Verified,
+    });
+
+    timeline
+        .handle_live_event(TimelineEvent::from_decrypted(
+            DecryptedRoomEvent {
+                event: raw_event,
+                encryption_info,
+                unsigned_encryption_info: None,
+            },
+            None,
+        ))
+        .await;
+
+    let items = timeline.controller.items().await;
+    let event = items.iter().find_map(|item| item.as_event()).unwrap();
+    assert_matches!(event.encryption_info(), Some(_));
+    assert_matches!(
+        event.content().as_msglike().unwrap().kind.clone(),
+        MsgLikeKind::Other(_)
+    );
+
+    let content = event.message_like_custom_content().unwrap();
+    assert_eq!(content.event_type, "kz.salemx.direct_call.signal");
+
+    let content_value = serde_json::from_str::<Value>(&content.content_json).unwrap();
+    assert_eq!(content_value["version"], json!(1));
+    assert_eq!(content_value["call_id"], json!("call-a"));
+    assert_eq!(content_value["type"], json!("invite"));
+    assert_eq!(content_value["key_exchange"]["call_id"], json!("call-a"));
+    assert_eq!(content_value["key_exchange"]["encrypted_payload"], json!("ciphertext"));
+
+    for wrapper_field in [
+        "auth_events",
+        "event_id",
+        "origin_server_ts",
+        "prev_events",
+        "room_id",
+        "sender",
+        "unsigned",
+    ] {
+        assert!(content_value.get(wrapper_field).is_none());
+    }
 }
 
 #[async_test]

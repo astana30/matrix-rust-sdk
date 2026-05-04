@@ -1066,6 +1066,18 @@ pub struct EventTimelineItemDebugInfo {
     latest_edit_json: Option<String>,
 }
 
+#[derive(Clone, uniffi::Record)]
+pub struct CustomEventContent {
+    event_type: String,
+    content_json: String,
+}
+
+impl From<matrix_sdk_ui::timeline::CustomEventContent> for CustomEventContent {
+    fn from(value: matrix_sdk_ui::timeline::CustomEventContent) -> Self {
+        Self { event_type: value.event_type, content_json: value.content_json }
+    }
+}
+
 #[derive(Clone, uniffi::Enum)]
 pub enum ProfileDetails {
     Unavailable,
@@ -1313,6 +1325,10 @@ impl LazyTimelineItemProvider {
 
     fn contains_only_emojis(&self) -> bool {
         self.0.contains_only_emojis()
+    }
+
+    fn message_like_custom_content(&self) -> Option<CustomEventContent> {
+        self.0.message_like_custom_content().map(Into::into)
     }
 }
 

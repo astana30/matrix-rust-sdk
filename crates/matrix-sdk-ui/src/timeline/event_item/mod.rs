@@ -38,6 +38,16 @@ mod content;
 mod local;
 mod remote;
 
+/// Content-only JSON for a custom message-like event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomEventContent {
+    /// The custom event type.
+    pub event_type: String,
+
+    /// The serialized Matrix event `content` object, without the full event wrapper.
+    pub content_json: String,
+}
+
 pub use self::{
     content::{
         AnyOtherStateEventContentChange, BeaconInfo, EmbeddedEvent, EncryptedMessage,
@@ -256,6 +266,38 @@ impl EventTimelineItem {
     /// Get the content of this item.
     pub fn content(&self) -> &TimelineItemContent {
         &self.content
+    }
+
+    /// Get content-only JSON for custom message-like events.
+    ///
+    /// This intentionally does not expose the full Matrix event JSON. It returns
+    /// `None` for non-custom message-like events, local echoes, redacted events,
+    /// unable-to-decrypt events, failed parse items and malformed event content.
+    pub fn message_like_custom_content(&self) -> Option<CustomEventContent> {
+        let TimelineItemContent::MsgLike(msglike) = self.content() else {
+            return None;
+        };
+
+        let MsgLikeKind::Other(other) = &msglike.kind else {
+            return None;
+        };
+
+        let event_type = other.event_type().to_string();
+        let raw_json = self.original_json()?.json().get();
+        let raw_value = serde_json::from_str::<serde_json::Value>(raw_json).ok()?;
+
+        let raw_event_type = raw_value.get("type")?.as_str()?;
+        if raw_event_type != event_type {
+            return None;
+        }
+
+        let content = raw_value.get("content")?;
+        if !content.is_object() {
+            return None;
+        }
+
+        let content_json = serde_json::to_string(content).ok()?;
+        Some(CustomEventContent { event_type, content_json })
     }
 
     /// Get a mutable handle to the content of this item.
@@ -582,6 +624,228 @@ impl EventTimelineItem {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod custom_event_content_tests {
+    use ruma::{
+        MilliSecondsSinceUnixEpoch, events::AnySyncTimelineEvent, owned_event_id, owned_user_id,
+        serde::Raw,
+    };
+    use serde_json::{Value, json, value::to_raw_value};
+
+    use super::{
+        CustomEventContent, EncryptedMessage, EventTimelineItem, EventTimelineItemKind, MsgLikeContent, MsgLikeKind,
+        OtherMessageLike, RemoteEventOrigin, RemoteEventTimelineItem, TimelineDetails,
+        TimelineItemContent,
+    };
+
+    fn custom_event_item(event_type: &str, content: Value) -> EventTimelineItem {
+        let raw_event: Raw<AnySyncTimelineEvent> = Raw::from_json(
+            to_raw_value(&json!({
+                "event_id": "$custom:event.local",
+                "sender": "@alice:example.org",
+                "origin_server_ts": 1,
+                "type": event_type,
+                "content": content,
+            }))
+            .unwrap(),
+        );
+
+        EventTimelineItem::new(
+            owned_user_id!("@alice:example.org"),
+            TimelineDetails::Unavailable,
+            None,
+            None,
+            MilliSecondsSinceUnixEpoch(1u32.into()),
+            TimelineItemContent::MsgLike(MsgLikeContent {
+                kind: MsgLikeKind::Other(OtherMessageLike::from_event_type(event_type.into())),
+                reactions: Default::default(),
+                thread_root: None,
+                in_reply_to: None,
+                thread_summary: None,
+            }),
+            EventTimelineItemKind::Remote(RemoteEventTimelineItem {
+                event_id: owned_event_id!("$custom:event.local"),
+                transaction_id: None,
+                read_receipts: Default::default(),
+                is_own: false,
+                is_highlighted: false,
+                encryption_info: None,
+                original_json: Some(raw_event),
+                latest_edit_json: None,
+                origin: RemoteEventOrigin::Sync,
+            }),
+            true,
+        )
+    }
+
+    #[test]
+    fn custom_message_like_content_returns_content_only_json() {
+        let item = custom_event_item(
+            "kz.salemx.direct_call.signal",
+            json!({
+                "version": 1,
+                "call_id": "call-a",
+                "type": "invite",
+                "key_exchange": {
+                    "call_id": "call-a",
+                    "room_id": "!room:example.org",
+                    "sender_user_id": "@alice:example.org",
+                    "algorithm": "m.megolm.v1.aes-sha2",
+                    "encrypted_payload": "ciphertext"
+                }
+            }),
+        );
+
+        let content = item.message_like_custom_content().unwrap();
+
+        assert_eq!(content.event_type, "kz.salemx.direct_call.signal");
+        assert_eq!(
+            serde_json::from_str::<Value>(&content.content_json).unwrap(),
+            json!({
+                "version": 1,
+                "call_id": "call-a",
+                "type": "invite",
+                "key_exchange": {
+                    "call_id": "call-a",
+                    "room_id": "!room:example.org",
+                    "sender_user_id": "@alice:example.org",
+                    "algorithm": "m.megolm.v1.aes-sha2",
+                    "encrypted_payload": "ciphertext"
+                }
+            })
+        );
+        let content_value = serde_json::from_str::<Value>(&content.content_json).unwrap();
+        assert!(content_value.get("event_id").is_none());
+        assert!(content_value.get("sender").is_none());
+        assert!(content_value.get("origin_server_ts").is_none());
+    }
+
+    #[test]
+    fn custom_message_like_content_rejects_mismatched_raw_event_type() {
+        let raw_event: Raw<AnySyncTimelineEvent> = Raw::from_json(
+            to_raw_value(&json!({
+                "event_id": "$custom:event.local",
+                "sender": "@alice:example.org",
+                "origin_server_ts": 1,
+                "type": "kz.salemx.other",
+                "content": { "version": 1 }
+            }))
+            .unwrap(),
+        );
+
+        let mut item = custom_event_item("kz.salemx.direct_call.signal", json!({ "version": 1 }));
+        if let EventTimelineItemKind::Remote(remote) = &mut item.kind {
+            remote.original_json = Some(raw_event);
+        }
+
+        assert!(item.message_like_custom_content().is_none());
+    }
+
+    #[test]
+    fn custom_message_like_content_rejects_non_object_content() {
+        let item = custom_event_item("kz.salemx.direct_call.signal", json!("not-an-object"));
+
+        assert!(item.message_like_custom_content().is_none());
+    }
+
+    #[test]
+    fn custom_message_like_content_rejects_unavailable_remote_json() {
+        let mut item = custom_event_item("kz.salemx.direct_call.signal", json!({ "version": 1 }));
+        if let EventTimelineItemKind::Remote(remote) = &mut item.kind {
+            remote.original_json = None;
+        }
+
+        assert!(item.message_like_custom_content().is_none());
+    }
+
+    #[test]
+    fn custom_message_like_content_rejects_unable_to_decrypt_items() {
+        let raw_event: Raw<AnySyncTimelineEvent> = Raw::from_json(
+            to_raw_value(&json!({
+                "event_id": "$encrypted:event.local",
+                "sender": "@alice:example.org",
+                "origin_server_ts": 1,
+                "type": "m.room.encrypted",
+                "content": {
+                    "algorithm": "m.megolm.v1.aes-sha2",
+                    "ciphertext": "ciphertext"
+                }
+            }))
+            .unwrap(),
+        );
+        let item = EventTimelineItem::new(
+            owned_user_id!("@alice:example.org"),
+            TimelineDetails::Unavailable,
+            None,
+            None,
+            MilliSecondsSinceUnixEpoch(1u32.into()),
+            TimelineItemContent::MsgLike(MsgLikeContent {
+                kind: MsgLikeKind::UnableToDecrypt(EncryptedMessage::Unknown),
+                reactions: Default::default(),
+                thread_root: None,
+                in_reply_to: None,
+                thread_summary: None,
+            }),
+            EventTimelineItemKind::Remote(RemoteEventTimelineItem {
+                event_id: owned_event_id!("$encrypted:event.local"),
+                transaction_id: None,
+                read_receipts: Default::default(),
+                is_own: false,
+                is_highlighted: false,
+                encryption_info: None,
+                original_json: Some(raw_event),
+                latest_edit_json: None,
+                origin: RemoteEventOrigin::Sync,
+            }),
+            true,
+        );
+
+        assert!(item.message_like_custom_content().is_none());
+    }
+
+    #[test]
+    fn custom_message_like_content_rejects_failed_parse_items() {
+        let item = EventTimelineItem::new(
+            owned_user_id!("@alice:example.org"),
+            TimelineDetails::Unavailable,
+            None,
+            None,
+            MilliSecondsSinceUnixEpoch(1u32.into()),
+            TimelineItemContent::FailedToParseMessageLike {
+                event_type: "kz.salemx.direct_call.signal".into(),
+                error: serde_json::from_str::<Value>("{").unwrap_err().into(),
+            },
+            EventTimelineItemKind::Remote(RemoteEventTimelineItem {
+                event_id: owned_event_id!("$custom:event.local"),
+                transaction_id: None,
+                read_receipts: Default::default(),
+                is_own: false,
+                is_highlighted: false,
+                encryption_info: None,
+                original_json: None,
+                latest_edit_json: None,
+                origin: RemoteEventOrigin::Sync,
+            }),
+            true,
+        );
+
+        assert!(item.message_like_custom_content().is_none());
+    }
+
+    #[test]
+    fn custom_message_like_content_record_contains_no_event_wrapper_fields() {
+        let content = CustomEventContent {
+            event_type: "kz.salemx.direct_call.signal".to_owned(),
+            content_json: json!({ "version": 1 }).to_string(),
+        };
+        let content_value = serde_json::from_str::<Value>(&content.content_json).unwrap();
+
+        assert!(content_value.get("event_id").is_none());
+        assert!(content_value.get("sender").is_none());
+        assert!(content_value.get("origin_server_ts").is_none());
     }
 }
 
