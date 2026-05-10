@@ -255,6 +255,20 @@ impl Room {
                 // #nofilter.
             }
 
+            TimelineFilter::DefaultWithAdditionalMessageLikeEventTypes { event_types } => {
+                let event_types: Vec<ruma::events::MessageLikeEventType> =
+                    event_types.into_iter().map(Into::into).collect();
+                builder = builder.event_filter(move |event, room_version_id| {
+                    default_event_filter(event, room_version_id)
+                        || match event {
+                            AnySyncTimelineEvent::MessageLike(msg) => {
+                                event_types.contains(&msg.event_type())
+                            }
+                            _ => false,
+                        }
+                });
+            }
+
             TimelineFilter::OnlyMessage { types } => {
                 builder = builder.event_filter(move |event, room_version_id| {
                     default_event_filter(event, room_version_id)

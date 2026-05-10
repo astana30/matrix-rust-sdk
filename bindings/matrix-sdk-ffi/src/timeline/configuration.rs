@@ -197,6 +197,13 @@ impl From<DateDividerMode> for matrix_sdk_ui::timeline::DateDividerMode {
 pub enum TimelineFilter {
     /// Show all the events in the timeline, independent of their type.
     All,
+    /// Show the default timeline events plus additional custom message-like
+    /// event types.
+    DefaultWithAdditionalMessageLikeEventTypes {
+        /// A list of custom message-like event types that will be allowed to
+        /// appear in addition to the default timeline events.
+        event_types: Vec<MessageLikeEventType>,
+    },
     /// Show only `m.room.messages` of the given room message types.
     OnlyMessage {
         /// A list of [`RoomMessageEventMessageType`] that will be allowed to

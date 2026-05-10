@@ -23,7 +23,8 @@ use matrix_sdk::deserialized_responses::{
 use matrix_sdk_test::{ALICE, BOB, async_test, sync_timeline_event};
 use ruma::{
     events::{
-        AnySyncTimelineEvent, TimelineEventType, macros::EventContent,
+        AnySyncTimelineEvent, TimelineEventType,
+        macros::EventContent,
         room::{
             member::MembershipState,
             message::{MessageType, RedactedRoomMessageEventContent},
@@ -33,7 +34,7 @@ use ruma::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-use stream_assert::assert_next_matches;
+use stream_assert::{assert_next_matches, assert_pending};
 
 #[derive(Clone, Debug, Serialize, EventContent)]
 #[ruma_event(type = "kz.salemx.direct_call.signal", kind = MessageLike)]
@@ -190,6 +191,67 @@ async fn test_custom_filter_for_custom_msglike_event() {
 }
 
 #[async_test]
+async fn test_default_filter_excludes_custom_msglike_event() {
+    let timeline = TestTimeline::new();
+    let mut stream = timeline.subscribe().await;
+
+    let f = &timeline.factory;
+    timeline.handle_live_event(f.custom_message_like_event().sender(&ALICE)).await;
+
+    assert_pending!(stream);
+    assert!(timeline.controller.items().await.is_empty());
+}
+
+#[async_test]
+async fn test_default_filter_can_include_additional_custom_msglike_event() {
+    let allowed_event_type = TimelineEventType::from("rs.matrix-sdk.custom.test");
+    let timeline = TestTimelineBuilder::new()
+        .settings(TimelineSettings {
+            event_filter: Arc::new(move |event, room_version| {
+                event.event_type() == allowed_event_type
+                    || super::super::controller::default_event_filter(event, room_version)
+            }),
+            ..Default::default()
+        })
+        .build();
+    let mut stream = timeline.subscribe().await;
+
+    let f = &timeline.factory;
+    timeline.handle_live_event(f.custom_message_like_event().sender(&ALICE)).await;
+
+    let item = assert_next_matches!(stream, VectorDiff::PushBack { value } => value);
+    let date_divider = assert_next_matches!(stream, VectorDiff::PushFront { value } => value);
+
+    assert_matches!(
+        item.as_event().unwrap().content().as_msglike().unwrap().kind.clone(),
+        MsgLikeKind::Other(_)
+    );
+    assert!(date_divider.is_date_divider());
+    assert_eq!(timeline.controller.items().await.len(), 2);
+}
+
+#[async_test]
+async fn test_additional_custom_msglike_filter_excludes_unlisted_custom_event() {
+    let allowed_event_type = TimelineEventType::from("kz.salemx.direct_call.signal");
+    let timeline = TestTimelineBuilder::new()
+        .settings(TimelineSettings {
+            event_filter: Arc::new(move |event, room_version| {
+                event.event_type() == allowed_event_type
+                    || super::super::controller::default_event_filter(event, room_version)
+            }),
+            ..Default::default()
+        })
+        .build();
+    let mut stream = timeline.subscribe().await;
+
+    let f = &timeline.factory;
+    timeline.handle_live_event(f.custom_message_like_event().sender(&ALICE)).await;
+
+    assert_pending!(stream);
+    assert!(timeline.controller.items().await.is_empty());
+}
+
+#[async_test]
 async fn test_custom_message_like_content_returns_content_for_decrypted_encrypted_custom_event() {
     let timeline = TestTimelineBuilder::new()
         .room_encrypted(true)
@@ -244,10 +306,7 @@ async fn test_custom_message_like_content_returns_content_for_decrypted_encrypte
     let items = timeline.controller.items().await;
     let event = items.iter().find_map(|item| item.as_event()).unwrap();
     assert_matches!(event.encryption_info(), Some(_));
-    assert_matches!(
-        event.content().as_msglike().unwrap().kind.clone(),
-        MsgLikeKind::Other(_)
-    );
+    assert_matches!(event.content().as_msglike().unwrap().kind.clone(), MsgLikeKind::Other(_));
 
     let content = event.message_like_custom_content().unwrap();
     assert_eq!(content.event_type, "kz.salemx.direct_call.signal");
