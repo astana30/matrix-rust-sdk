@@ -17,7 +17,14 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use matrix_sdk::{
     encryption,
-    encryption::{backups, recovery},
+    encryption::{
+        DirectCallMediaKeyEnvelope as SdkDirectCallMediaKeyEnvelope,
+        DirectCallMediaKeyEnvelopeError as SdkDirectCallMediaKeyEnvelopeError,
+        DirectCallMediaKeyTrustRequirement as SdkDirectCallMediaKeyTrustRequirement,
+        DirectCallMediaKeyUnwrapInfo as SdkDirectCallMediaKeyUnwrapInfo,
+        DirectCallMediaKeyUnwrapResult as SdkDirectCallMediaKeyUnwrapResult,
+        DirectCallMediaKeyWrapInfo as SdkDirectCallMediaKeyWrapInfo, backups, recovery,
+    },
 };
 use matrix_sdk_common::{SendOutsideWasm, SyncOutsideWasm};
 use thiserror::Error;
@@ -238,6 +245,184 @@ impl From<encryption::VerificationState> for VerificationState {
     }
 }
 
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum DirectCallMediaKeyTrustRequirement {
+    OnlyTrustedDevices,
+    AllDevices,
+}
+
+impl From<DirectCallMediaKeyTrustRequirement> for SdkDirectCallMediaKeyTrustRequirement {
+    fn from(value: DirectCallMediaKeyTrustRequirement) -> Self {
+        match value {
+            DirectCallMediaKeyTrustRequirement::OnlyTrustedDevices => Self::OnlyTrustedDevices,
+            DirectCallMediaKeyTrustRequirement::AllDevices => Self::AllDevices,
+        }
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct DirectCallMediaKeyWrapInfo {
+    pub room_id: String,
+    pub call_id: String,
+    pub recipient_user_id: String,
+    pub intent: String,
+    pub key_id: String,
+    pub expires_at_ms: u64,
+    pub media_key: String,
+    pub trust_requirement: DirectCallMediaKeyTrustRequirement,
+}
+
+impl From<DirectCallMediaKeyWrapInfo> for SdkDirectCallMediaKeyWrapInfo {
+    fn from(value: DirectCallMediaKeyWrapInfo) -> Self {
+        Self {
+            room_id: value.room_id,
+            call_id: value.call_id,
+            recipient_user_id: value.recipient_user_id,
+            intent: value.intent,
+            key_id: value.key_id,
+            expires_at_ms: value.expires_at_ms,
+            media_key: value.media_key,
+            trust_requirement: value.trust_requirement.into(),
+        }
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct DirectCallMediaKeyUnwrapInfo {
+    pub room_id: String,
+    pub call_id: String,
+    pub expected_sender_user_id: String,
+    pub expected_recipient_user_id: String,
+    pub intent: String,
+    pub key_id: String,
+    pub received_at_ms: u64,
+}
+
+impl From<DirectCallMediaKeyUnwrapInfo> for SdkDirectCallMediaKeyUnwrapInfo {
+    fn from(value: DirectCallMediaKeyUnwrapInfo) -> Self {
+        Self {
+            room_id: value.room_id,
+            call_id: value.call_id,
+            expected_sender_user_id: value.expected_sender_user_id,
+            expected_recipient_user_id: value.expected_recipient_user_id,
+            intent: value.intent,
+            key_id: value.key_id,
+            received_at_ms: value.received_at_ms,
+        }
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct DirectCallMediaKeyEnvelope {
+    pub version: u8,
+    pub algorithm: String,
+    pub room_id: String,
+    pub call_id: String,
+    pub sender_user_id: String,
+    pub recipient_user_id: String,
+    pub intent: String,
+    pub key_id: String,
+    pub expires_at_ms: u64,
+    pub opaque_ciphertext: String,
+}
+
+impl From<SdkDirectCallMediaKeyEnvelope> for DirectCallMediaKeyEnvelope {
+    fn from(value: SdkDirectCallMediaKeyEnvelope) -> Self {
+        Self {
+            version: value.version,
+            algorithm: value.algorithm,
+            room_id: value.room_id,
+            call_id: value.call_id,
+            sender_user_id: value.sender_user_id,
+            recipient_user_id: value.recipient_user_id,
+            intent: value.intent,
+            key_id: value.key_id,
+            expires_at_ms: value.expires_at_ms,
+            opaque_ciphertext: value.opaque_ciphertext,
+        }
+    }
+}
+
+impl From<DirectCallMediaKeyEnvelope> for SdkDirectCallMediaKeyEnvelope {
+    fn from(value: DirectCallMediaKeyEnvelope) -> Self {
+        Self {
+            version: value.version,
+            algorithm: value.algorithm,
+            room_id: value.room_id,
+            call_id: value.call_id,
+            sender_user_id: value.sender_user_id,
+            recipient_user_id: value.recipient_user_id,
+            intent: value.intent,
+            key_id: value.key_id,
+            expires_at_ms: value.expires_at_ms,
+            opaque_ciphertext: value.opaque_ciphertext,
+        }
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct DirectCallMediaKeyUnwrapResult {
+    pub key_id: String,
+    pub media_key: String,
+    pub sender_user_id: String,
+    pub sender_device_id: Option<String>,
+}
+
+impl From<SdkDirectCallMediaKeyUnwrapResult> for DirectCallMediaKeyUnwrapResult {
+    fn from(value: SdkDirectCallMediaKeyUnwrapResult) -> Self {
+        Self {
+            key_id: value.key_id,
+            media_key: value.media_key,
+            sender_user_id: value.sender_user_id,
+            sender_device_id: value.sender_device_id,
+        }
+    }
+}
+
+#[derive(Debug, Error, uniffi::Error)]
+pub enum DirectCallMediaKeyEnvelopeError {
+    #[error("the Matrix session is missing")]
+    MissingSession,
+    #[error("the Olm machine is missing")]
+    MissingOlmMachine,
+    #[error("the direct-call envelope metadata is invalid")]
+    InvalidMetadata,
+    #[error("the direct-call envelope version is unsupported")]
+    UnsupportedVersion,
+    #[error("no eligible recipient devices were found")]
+    NoEligibleDevices,
+    #[error("recipient device trust failed")]
+    TrustViolation,
+    #[error("direct-call media key encryption failed")]
+    EncryptionFailed,
+    #[error("direct-call media key decryption failed")]
+    DecryptionFailed,
+    #[error("the direct-call media key envelope is malformed")]
+    MalformedEnvelope,
+    #[error("this device is not an intended recipient")]
+    NotIntendedRecipient,
+    #[error("the direct-call media key envelope expired")]
+    Expired,
+}
+
+impl From<SdkDirectCallMediaKeyEnvelopeError> for DirectCallMediaKeyEnvelopeError {
+    fn from(value: SdkDirectCallMediaKeyEnvelopeError) -> Self {
+        match value {
+            SdkDirectCallMediaKeyEnvelopeError::MissingSession => Self::MissingSession,
+            SdkDirectCallMediaKeyEnvelopeError::MissingOlmMachine => Self::MissingOlmMachine,
+            SdkDirectCallMediaKeyEnvelopeError::InvalidMetadata => Self::InvalidMetadata,
+            SdkDirectCallMediaKeyEnvelopeError::UnsupportedVersion => Self::UnsupportedVersion,
+            SdkDirectCallMediaKeyEnvelopeError::NoEligibleDevices => Self::NoEligibleDevices,
+            SdkDirectCallMediaKeyEnvelopeError::TrustViolation => Self::TrustViolation,
+            SdkDirectCallMediaKeyEnvelopeError::EncryptionFailed => Self::EncryptionFailed,
+            SdkDirectCallMediaKeyEnvelopeError::DecryptionFailed => Self::DecryptionFailed,
+            SdkDirectCallMediaKeyEnvelopeError::MalformedEnvelope => Self::MalformedEnvelope,
+            SdkDirectCallMediaKeyEnvelopeError::NotIntendedRecipient => Self::NotIntendedRecipient,
+            SdkDirectCallMediaKeyEnvelopeError::Expired => Self::Expired,
+        }
+    }
+}
+
 #[matrix_sdk_ffi_macros::export]
 impl Encryption {
     /// Get the public ed25519 key of our own device. This is usually what is
@@ -250,6 +435,25 @@ impl Encryption {
     /// usually what is called the identity key of the device.
     pub async fn curve25519_key(&self) -> Option<String> {
         self.inner.curve25519_key().await.map(|k| k.to_base64())
+    }
+
+    pub async fn wrap_direct_call_media_key(
+        &self,
+        info: DirectCallMediaKeyWrapInfo,
+    ) -> Result<DirectCallMediaKeyEnvelope, DirectCallMediaKeyEnvelopeError> {
+        Ok(self.inner.wrap_direct_call_media_key(info.into()).await?.into())
+    }
+
+    pub async fn unwrap_direct_call_media_key_envelope(
+        &self,
+        info: DirectCallMediaKeyUnwrapInfo,
+        envelope: DirectCallMediaKeyEnvelope,
+    ) -> Result<DirectCallMediaKeyUnwrapResult, DirectCallMediaKeyEnvelopeError> {
+        Ok(self
+            .inner
+            .unwrap_direct_call_media_key_envelope(info.into(), envelope.into())
+            .await?
+            .into())
     }
 
     pub fn backup_state_listener(&self, listener: Box<dyn BackupStateListener>) -> Arc<TaskHandle> {

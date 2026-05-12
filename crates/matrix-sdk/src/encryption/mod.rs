@@ -95,6 +95,7 @@ use crate::{
 };
 
 pub mod backups;
+pub mod direct_call;
 pub mod futures;
 pub mod identities;
 pub mod recovery;
@@ -102,6 +103,11 @@ pub mod secret_storage;
 pub(crate) mod tasks;
 pub mod verification;
 
+pub use direct_call::{
+    DirectCallMediaKeyEnvelope, DirectCallMediaKeyEnvelopeError,
+    DirectCallMediaKeyTrustRequirement, DirectCallMediaKeyUnwrapInfo,
+    DirectCallMediaKeyUnwrapResult, DirectCallMediaKeyWrapInfo,
+};
 pub use matrix_sdk_base::crypto::{
     CrossSigningStatus, CryptoStoreError, DecryptorError, EventError, KeyExportError, LocalTrust,
     MediaEncryptionInfo, MegolmError, OlmError, RoomKeyImportResult, SecretImportError,
