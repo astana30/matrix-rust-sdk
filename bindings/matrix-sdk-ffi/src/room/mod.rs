@@ -19,6 +19,7 @@ use futures_util::{pin_mut, StreamExt};
 use matrix_sdk::{
     encryption::LocalTrust,
     room::{
+        calls::MatrixRtcMembershipStateEvent as SdkMatrixRtcMembershipStateEvent,
         edit::EditedContent, power_levels::RoomPowerLevelChanges,
         ListThreadsOptions as SdkListThreadsOptions, Room as SdkRoom, RoomMemberRole,
     },
@@ -1124,6 +1125,35 @@ impl Room {
         }))))
     }
 
+    /// Subscribes to the supported MatrixRTC membership current state.
+    ///
+    /// The initial full snapshot is returned with the cancellable task. Later
+    /// changed full replacement snapshots are delivered serially to the
+    /// listener. Store or stream failure terminates the listener fail closed.
+    pub async fn subscribe_to_matrix_rtc_membership_state(
+        &self,
+        listener: Box<dyn MatrixRtcMembershipStateListener>,
+    ) -> Result<MatrixRtcMembershipStateSubscription, ClientError> {
+        let mut subscription = self.inner.subscribe_to_matrix_rtc_membership_state().await?;
+        let initial_snapshot =
+            subscription.initial_snapshot().iter().cloned().map(Into::into).collect();
+        let task_handle = Arc::new(TaskHandle::new(get_runtime_handle().spawn(async move {
+            loop {
+                match subscription.next().await {
+                    Ok(snapshot) => {
+                        listener.on_update(snapshot.into_iter().map(Into::into).collect())
+                    }
+                    Err(_) => {
+                        listener.on_error();
+                        break;
+                    }
+                }
+            }
+        })));
+
+        Ok(MatrixRtcMembershipStateSubscription { initial_snapshot, task_handle })
+    }
+
     /// Subscribes to live location shares in this room, using a `listener` to
     /// be notified of the changes.
     ///
@@ -1380,6 +1410,55 @@ pub trait LiveLocationShareListener: SyncOutsideWasm + SendOutsideWasm {
 #[matrix_sdk_ffi_macros::export(callback_interface)]
 pub trait CallDeclineListener: SyncOutsideWasm + SendOutsideWasm {
     fn call(&self, decliner_user_id: String);
+}
+
+/// A listener for full MatrixRTC membership current-state snapshots.
+#[matrix_sdk_ffi_macros::export(callback_interface)]
+pub trait MatrixRtcMembershipStateListener: SyncOutsideWasm + SendOutsideWasm {
+    /// Called serially with a complete replacement snapshot.
+    fn on_update(&self, snapshot: Vec<MatrixRtcMembershipStateEvent>);
+
+    /// Called once when the current-state stream can no longer continue.
+    fn on_error(&self);
+}
+
+/// A raw MatrixRTC membership current-state event.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MatrixRtcMembershipStateEvent {
+    /// The exact event type found in the raw event.
+    pub event_type: String,
+    /// The state key for this current-state slot.
+    pub state_key: String,
+    /// The event ID, if one was present.
+    pub event_id: Option<String>,
+    /// The event sender.
+    pub sender: String,
+    /// The event's origin server timestamp in milliseconds.
+    pub origin_server_ts: u64,
+    /// The original raw event JSON.
+    pub raw_json: String,
+}
+
+impl From<SdkMatrixRtcMembershipStateEvent> for MatrixRtcMembershipStateEvent {
+    fn from(value: SdkMatrixRtcMembershipStateEvent) -> Self {
+        Self {
+            event_type: value.event_type,
+            state_key: value.state_key,
+            event_id: value.event_id,
+            sender: value.sender,
+            origin_server_ts: value.origin_server_ts,
+            raw_json: value.raw_json,
+        }
+    }
+}
+
+/// The initial MatrixRTC membership snapshot and its cancellable update task.
+#[derive(uniffi::Record)]
+pub struct MatrixRtcMembershipStateSubscription {
+    /// The initial full replacement snapshot.
+    pub initial_snapshot: Vec<MatrixRtcMembershipStateEvent>,
+    /// A handle that cancels the serial update listener.
+    pub task_handle: Arc<TaskHandle>,
 }
 
 impl From<matrix_sdk::room::knock_requests::KnockRequest> for KnockRequest {
